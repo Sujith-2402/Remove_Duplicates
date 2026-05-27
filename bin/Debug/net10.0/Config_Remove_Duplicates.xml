@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RemoveDuplicatesConfig>
+  <!-- Full path or path relative to this XML file. Example: C:\ClientData\Input.xlsx -->
+  <InputFilePath>C:\CADProps\Removed_Invalid_2D.xlsx</InputFilePath>
+
+  <!-- Leave blank to read the first worksheet. Otherwise enter exact sheet name. -->
+  <InputSheetName></InputSheetName>
+
+  <!-- Header row where the "File name" column exists. -->
+  <HeaderRowNumber>1</HeaderRowNumber>
+
+  <!-- Exact column header to check for duplicate file names. Case-insensitive. -->
+  <FileNameColumnName>File Name</FileNameColumnName>
+
+  <!-- Utility will replace this sheet on each run. -->
+  <DuplicateSheetName>Duplicates</DuplicateSheetName>
+
+  <!-- false = abc.pdf and abc.docx are different. true = abc.pdf and abc.docx are duplicates. -->
+  <CompareWithoutExtension>false</CompareWithoutExtension>
+
+  <!-- Keep true for production safety. It creates a timestamped backup before updating the same file. -->
+  <BackupBeforeUpdate>true</BackupBeforeUpdate>
+
+  <!-- Keep true when running by double-click so the console window stays open. -->
+  <PauseOnExit>true</PauseOnExit>
+
+  <!-- Log will be created in the same folder as the input Excel file. -->
+  <LogFilePrefix>RemoveDuplicates_Log</LogFilePrefix>
+
+  <!-- Leave empty to check all extensions. Add/remove extensions here without changing code. -->
+  <AllowedExtensions>
+    <!-- <Extension>.sldprt</Extension> -->
+    <!-- <Extension>.docx</Extension> -->
+    <!-- <Extension>.xlsx</Extension> -->
+  </AllowedExtensions>
+</RemoveDuplicatesConfig>
