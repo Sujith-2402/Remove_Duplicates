@@ -30,6 +30,7 @@
   <!-- Leave empty to check all extensions. Add/remove extensions here without changing code. -->
   <AllowedExtensions>
     <!-- <Extension>.sldprt</Extension> -->
+    <!-- <Extension>.SLDPRT</Extension> also works; extension matching is case-insensitive. -->
     <!-- <Extension>.docx</Extension> -->
     <!-- <Extension>.xlsx</Extension> -->
   </AllowedExtensions>

@@ -14,7 +14,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("RemoveDuplicates")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+ed594f001fdf4cd947f94fe592a97fffcd56c89d")]
 [assembly: System.Reflection.AssemblyProductAttribute("RemoveDuplicates")]
 [assembly: System.Reflection.AssemblyTitleAttribute("RemoveDuplicates")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

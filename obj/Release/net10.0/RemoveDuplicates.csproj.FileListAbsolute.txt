@@ -23,3 +23,4 @@ C:\Tutorial\RemoveDuplicates\obj\Release\net10.0\refint\RemoveDuplicates.dll
 C:\Tutorial\RemoveDuplicates\obj\Release\net10.0\RemoveDuplicates.pdb
 C:\Tutorial\RemoveDuplicates\obj\Release\net10.0\RemoveDuplicates.genruntimeconfig.cache
 C:\Tutorial\RemoveDuplicates\obj\Release\net10.0\ref\RemoveDuplicates.dll
+C:\Tutorial\RemoveDuplicates\obj\Release\net10.0\RemoveDuplicates.sourcelink.json

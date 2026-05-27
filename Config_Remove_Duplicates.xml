@@ -3,6 +3,15 @@
   <!-- Full path or path relative to this XML file. Example: C:\ClientData\Input.xlsx -->
   <InputFilePath>C:\CADProps\Removed_Invalid_2D.xlsx</InputFilePath>
 
+  <!-- SameInputFile = old behavior. SeparateOutputFile = write duplicates to another Excel file. -->
+  <OutputMode>SeparateOutputFile</OutputMode>
+
+  <!-- Leave blank to auto-create beside input file. Use {extension} when creating one output file per extension. -->
+  <OutputFilePath>C:\CADProps\Removed_Invalid_2D_{extension}_Duplicates.xlsx</OutputFilePath>
+
+  <!-- true = create one separate output workbook for each extension that has duplicates. -->
+  <CreateOutputFilePerExtension>true</CreateOutputFilePerExtension>
+
   <!-- Leave blank to read the first worksheet. Otherwise enter exact sheet name. -->
   <InputSheetName></InputSheetName>
 
@@ -12,11 +21,21 @@
   <!-- Exact column header to check for duplicate file names. Case-insensitive. -->
   <FileNameColumnName>File Name</FileNameColumnName>
 
+  <!-- Use only when extension is in a separate Excel column. Leave blank if File Name already has .sldprt etc. -->
+  <ExtensionColumnName></ExtensionColumnName>
+
   <!-- Utility will replace this sheet on each run. -->
-  <DuplicateSheetName>Duplicates</DuplicateSheetName>
+  <DuplicateSheetName>Duplicate_Part</DuplicateSheetName>
 
   <!-- false = abc.pdf and abc.docx are different. true = abc.pdf and abc.docx are duplicates. -->
   <CompareWithoutExtension>false</CompareWithoutExtension>
+
+  <!--
+    FullFileName = compare complete file name.
+    FileNameOnly = compare only name before extension.
+    FileNameAndExtension = compare file name + normalized extension; recommended with AllowedExtensions.
+  -->
+  <DuplicateMatchMode>FileNameAndExtension</DuplicateMatchMode>
 
   <!-- Keep true for production safety. It creates a timestamped backup before updating the same file. -->
   <BackupBeforeUpdate>true</BackupBeforeUpdate>
@@ -29,8 +48,9 @@
 
   <!-- Leave empty to check all extensions. Add/remove extensions here without changing code. -->
   <AllowedExtensions>
-    <!-- <Extension>.sldprt</Extension> -->
-    <!-- <Extension>.docx</Extension> -->
-    <!-- <Extension>.xlsx</Extension> -->
+     <Extension>.sldprt</Extension>
+     <Extension>.slddrw</Extension>
+     <Extension>.sldasm</Extension>
+    
   </AllowedExtensions>
 </RemoveDuplicatesConfig>

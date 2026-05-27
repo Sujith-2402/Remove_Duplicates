@@ -21,12 +21,21 @@ internal static class Program
             logger.Info("Remove Duplicates utility started.");
             logger.Info($"Config file: {configPath}");
             logger.Info($"Input file : {config.InputFilePath}");
+            logger.Info($"Output mode: {config.OutputMode}");
+            logger.Info($"Output file: {config.OutputFilePath}");
+            logger.Info($"Create output file per extension: {config.CreateOutputFilePerExtension}");
             logger.Info($"Log file   : {logger.LogFilePath}");
+            logger.Info($"Extension filter: {config.FormatAllowedExtensions()}");
+            logger.Info($"Duplicate match mode: {config.DuplicateMatchMode}");
+            logger.Info(config.AllowedExtensions.Count > 0
+                ? "Extension filter is active; duplicate comparison will include extension."
+                : "Extension filter is not active; duplicate comparison will use DuplicateMatchMode.");
+            logger.Info($"Compare without extension: {config.CompareWithoutExtension}");
 
             var duplicateCount = ProcessWorkbook(config, logger);
 
             logger.Info($"Completed. Duplicate rows written: {duplicateCount}");
-            logger.Info($"Output updated in same file: {config.InputFilePath}");
+            logger.Info($"Output file created/updated: {config.OutputFilePath}");
             return 0;
         }
         catch (Exception ex)
@@ -80,7 +89,7 @@ internal static class Program
             throw new FileNotFoundException("Input Excel file was not found.", config.InputFilePath);
         }
 
-        if (config.BackupBeforeUpdate)
+        if (config.OutputMode == OutputMode.SameInputFile && config.BackupBeforeUpdate)
         {
             CreateBackup(config.InputFilePath, logger);
         }
@@ -96,55 +105,169 @@ internal static class Program
 
         var headerRow = inputSheet.Row(config.HeaderRowNumber);
         var fileNameColumnNumber = ResolveColumnNumber(headerRow, config.FileNameColumnName, config.HeaderRowNumber);
+        var extensionColumnNumber = ResolveOptionalColumnNumber(headerRow, config.ExtensionColumnName, config.HeaderRowNumber);
         var lastRowNumber = usedRange.LastRow().RowNumber();
         var lastColumnNumber = usedRange.LastColumn().ColumnNumber();
         logger.Info($"Input sheet: {inputSheet.Name}");
         logger.Info($"Header row : {config.HeaderRowNumber}");
         logger.Info($"File column: {config.FileNameColumnName} (column {fileNameColumnNumber})");
+        logger.Info(extensionColumnNumber is null
+            ? "Extension column: not configured; extension will be read from file name only."
+            : $"Extension column: {config.ExtensionColumnName} (column {extensionColumnNumber})");
         logger.Info($"Rows found : {Math.Max(0, lastRowNumber - config.HeaderRowNumber)}");
 
-        var dataRows = new List<DataRowInfo>();
+        var fileRows = new List<FileRowInfo>();
+        var skippedBlankFileNameCount = 0;
+        var skippedExtensionCount = 0;
         for (var rowNumber = config.HeaderRowNumber + 1; rowNumber <= lastRowNumber; rowNumber++)
         {
             var fileNameValue = inputSheet.Cell(rowNumber, fileNameColumnNumber).GetFormattedString();
-            var duplicateKey = DuplicateKey.Create(fileNameValue, config);
+            var extensionValue = extensionColumnNumber is null
+                ? string.Empty
+                : inputSheet.Cell(rowNumber, extensionColumnNumber.Value).GetFormattedString();
+            var fileRowInfo = DuplicateKey.Create(fileNameValue, extensionValue, config, rowNumber);
 
-            if (duplicateKey is not null)
+            if (fileRowInfo.Status == FileRowStatus.BlankFileName)
             {
-                dataRows.Add(new DataRowInfo(rowNumber, duplicateKey));
+                skippedBlankFileNameCount++;
+                continue;
             }
+
+            if (fileRowInfo.Status == FileRowStatus.ExtensionNotAllowed)
+            {
+                skippedExtensionCount++;
+                continue;
+            }
+
+            fileRows.Add(fileRowInfo);
         }
 
-        var duplicateKeys = dataRows
+        var extensionSummary = fileRows
+            .GroupBy(row => string.IsNullOrWhiteSpace(row.Extension) ? "(no extension)" : row.Extension, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(group => group.Count())
+            .ThenBy(group => group.Key, StringComparer.OrdinalIgnoreCase)
+            .Take(10)
+            .Select(group => $"{group.Key}={group.Count()}");
+
+        var duplicateKeys = fileRows
             .GroupBy(row => row.DuplicateKey, StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() >= 2)
             .Select(group => group.Key)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var duplicateRows = dataRows
+        var duplicateFileRows = fileRows
             .Where(row => duplicateKeys.Contains(row.DuplicateKey))
-            .Select(row => row.RowNumber)
             .ToList();
-        logger.Info($"Valid file name rows checked: {dataRows.Count}");
+        var duplicateSummary = duplicateFileRows
+            .GroupBy(row => row.DuplicateKey, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(group => group.Count())
+            .ThenBy(group => group.Key, StringComparer.OrdinalIgnoreCase)
+            .Take(20)
+            .Select(group => $"{group.Key}={group.Count()}");
+
+        logger.Info($"Valid file name rows checked: {fileRows.Count}");
+        logger.Info($"Rows skipped because file name is blank: {skippedBlankFileNameCount}");
+        logger.Info($"Rows skipped by extension filter: {skippedExtensionCount}");
+        logger.Info($"Included extension summary: {string.Join(", ", extensionSummary)}");
         logger.Info($"Duplicate file names found : {duplicateKeys.Count}");
+        logger.Info($"Duplicate summary: {string.Join(", ", duplicateSummary)}");
 
-        ReplaceDuplicatesWorksheet(workbook, config.DuplicateSheetName);
-        var duplicateSheet = workbook.Worksheets.Add(config.DuplicateSheetName);
+        if (config.CreateOutputFilePerExtension)
+        {
+            WriteDuplicateRowsPerExtension(inputSheet, config, logger, lastColumnNumber, duplicateFileRows);
+        }
+        else
+        {
+            using var outputWorkbook = config.OutputMode == OutputMode.SameInputFile
+                ? workbook
+                : new XLWorkbook();
 
-        CopyRow(inputSheet, duplicateSheet, config.HeaderRowNumber, 1, lastColumnNumber);
+            CopyDuplicateRowsToWorkbook(
+                inputSheet,
+                outputWorkbook,
+                config.DuplicateSheetName,
+                config.HeaderRowNumber,
+                lastColumnNumber,
+                duplicateFileRows.Select(row => row.RowNumber));
+
+            SaveOutputWorkbook(config.OutputFilePath, outputWorkbook, logger);
+            logger.Info($"Duplicate sheet created: {config.DuplicateSheetName}");
+        }
+
+        return duplicateFileRows.Count;
+    }
+
+    private static void WriteDuplicateRowsPerExtension(
+        IXLWorksheet inputSheet,
+        UtilityConfig config,
+        RunLogger logger,
+        int lastColumnNumber,
+        IReadOnlyCollection<FileRowInfo> duplicateFileRows)
+    {
+        var rowsByExtension = duplicateFileRows
+            .GroupBy(row => string.IsNullOrWhiteSpace(row.Extension) ? "no_extension" : row.Extension, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var extensionGroup in rowsByExtension)
+        {
+            var outputFilePath = config.GetOutputFilePathForExtension(extensionGroup.Key);
+            using var outputWorkbook = new XLWorkbook();
+
+            CopyDuplicateRowsToWorkbook(
+                inputSheet,
+                outputWorkbook,
+                config.DuplicateSheetName,
+                config.HeaderRowNumber,
+                lastColumnNumber,
+                extensionGroup.Select(row => row.RowNumber));
+
+            SaveOutputWorkbook(outputFilePath, outputWorkbook, logger);
+            logger.Info($"Extension output created: {extensionGroup.Key} -> {outputFilePath} ({extensionGroup.Count()} rows)");
+        }
+
+        if (duplicateFileRows.Count == 0)
+        {
+            logger.Info("No duplicate rows found; no per-extension output files were created.");
+        }
+    }
+
+    private static void CopyDuplicateRowsToWorkbook(
+        IXLWorksheet inputSheet,
+        XLWorkbook outputWorkbook,
+        string duplicateSheetName,
+        int headerRowNumber,
+        int lastColumnNumber,
+        IEnumerable<int> sourceRowNumbers)
+    {
+        ReplaceDuplicatesWorksheet(outputWorkbook, duplicateSheetName);
+        var duplicateSheet = outputWorkbook.Worksheets.Add(duplicateSheetName);
+
+        CopyRow(inputSheet, duplicateSheet, headerRowNumber, 1, lastColumnNumber);
 
         var outputRowNumber = 2;
-        foreach (var sourceRowNumber in duplicateRows)
+        foreach (var sourceRowNumber in sourceRowNumbers)
         {
             CopyRow(inputSheet, duplicateSheet, sourceRowNumber, outputRowNumber, lastColumnNumber);
             outputRowNumber++;
         }
 
         duplicateSheet.Columns(1, lastColumnNumber).AdjustToContents();
-        workbook.SaveAs(config.InputFilePath);
-        logger.Info($"Duplicate sheet created: {config.DuplicateSheetName}");
+    }
 
-        return duplicateRows.Count;
+    private static void SaveOutputWorkbook(string outputFilePath, XLWorkbook outputWorkbook, RunLogger logger)
+    {
+        var outputDirectory = Path.GetDirectoryName(outputFilePath);
+        if (!string.IsNullOrWhiteSpace(outputDirectory))
+        {
+            Directory.CreateDirectory(outputDirectory);
+        }
+
+        if (File.Exists(outputFilePath))
+        {
+            logger.Info($"Existing output file will be replaced: {outputFilePath}");
+        }
+
+        outputWorkbook.SaveAs(outputFilePath);
     }
 
     private static IXLWorksheet ResolveInputWorksheet(XLWorkbook workbook, string? sheetName)
@@ -174,6 +297,28 @@ internal static class Program
         {
             throw new InvalidOperationException(
                 $"Column '{columnName}' was not found in header row {headerRowNumber}.");
+        }
+
+        return headerCell.Address.ColumnNumber;
+    }
+
+    private static int? ResolveOptionalColumnNumber(IXLRow headerRow, string? columnName, int headerRowNumber)
+    {
+        if (string.IsNullOrWhiteSpace(columnName))
+        {
+            return null;
+        }
+
+        var headerCell = headerRow.CellsUsed()
+            .FirstOrDefault(cell => string.Equals(
+                cell.GetFormattedString().Trim(),
+                columnName,
+                StringComparison.OrdinalIgnoreCase));
+
+        if (headerCell is null)
+        {
+            throw new InvalidOperationException(
+                $"Configured extension column '{columnName}' was not found in header row {headerRowNumber}. Leave ExtensionColumnName blank if the file name column already contains extensions.");
         }
 
         return headerCell.Address.ColumnNumber;
@@ -209,11 +354,24 @@ internal static class Program
         logger.Info($"Backup created: {backupPath}");
     }
 
-    private sealed record DataRowInfo(int RowNumber, string DuplicateKey);
+    private sealed record FileRowInfo(int RowNumber, string DuplicateKey, string Extension, FileRowStatus Status);
+
+    private enum FileRowStatus
+    {
+        Included,
+        BlankFileName,
+        ExtensionNotAllowed
+    }
 
     private sealed class UtilityConfig
     {
         public required string InputFilePath { get; init; }
+
+        public required string OutputFilePath { get; init; }
+
+        public OutputMode OutputMode { get; init; } = OutputMode.SameInputFile;
+
+        public bool CreateOutputFilePerExtension { get; init; }
 
         public string? InputSheetName { get; init; }
 
@@ -221,9 +379,13 @@ internal static class Program
 
         public string FileNameColumnName { get; init; } = "File name";
 
+        public string? ExtensionColumnName { get; init; }
+
         public string DuplicateSheetName { get; init; } = "Duplicates";
 
         public bool CompareWithoutExtension { get; init; }
+
+        public DuplicateMatchMode DuplicateMatchMode { get; init; } = DuplicateMatchMode.FullFileName;
 
         public bool BackupBeforeUpdate { get; init; } = true;
 
@@ -232,6 +394,34 @@ internal static class Program
         public string LogFilePrefix { get; init; } = "RemoveDuplicates_Log";
 
         public IReadOnlySet<string> AllowedExtensions { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        public string FormatAllowedExtensions()
+        {
+            return AllowedExtensions.Count == 0
+                ? "All extensions"
+                : string.Join(", ", AllowedExtensions.OrderBy(extension => extension, StringComparer.OrdinalIgnoreCase));
+        }
+
+        public string GetOutputFilePathForExtension(string extension)
+        {
+            var extensionName = NormalizeExtensionNameForFilePath(extension);
+
+            if (OutputFilePath.Contains("{extension}", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReplaceIgnoreCase(OutputFilePath, "{extension}", extensionName);
+            }
+
+            var outputDirectory = Path.GetDirectoryName(OutputFilePath) ?? string.Empty;
+            var outputName = Path.GetFileNameWithoutExtension(OutputFilePath);
+            var outputExtension = Path.GetExtension(OutputFilePath);
+
+            if (string.IsNullOrWhiteSpace(outputExtension))
+            {
+                outputExtension = ".xlsx";
+            }
+
+            return Path.Combine(outputDirectory, $"{outputName}_{extensionName}{outputExtension}");
+        }
 
         public static UtilityConfig Load(string configPath)
         {
@@ -249,14 +439,24 @@ internal static class Program
                 ? inputFilePath
                 : Path.GetFullPath(Path.Combine(configDirectory, inputFilePath));
 
+            var compareWithoutExtension = ReadOptionalBool(root, "CompareWithoutExtension", defaultValue: false);
+            var duplicateMatchMode = ReadDuplicateMatchMode(root, compareWithoutExtension);
+            var outputMode = ReadOutputMode(root);
+            var outputFilePath = ResolveOutputFilePath(root, configDirectory, resolvedInputFilePath, outputMode);
+
             return new UtilityConfig
             {
                 InputFilePath = resolvedInputFilePath,
+                OutputFilePath = outputFilePath,
+                OutputMode = outputMode,
+                CreateOutputFilePerExtension = ReadOptionalBool(root, "CreateOutputFilePerExtension", defaultValue: false),
                 InputSheetName = ReadOptionalElement(root, "InputSheetName"),
                 HeaderRowNumber = ReadOptionalInt(root, "HeaderRowNumber", defaultValue: 1),
                 FileNameColumnName = ReadOptionalElement(root, "FileNameColumnName") ?? "File name",
+                ExtensionColumnName = ReadOptionalElement(root, "ExtensionColumnName"),
                 DuplicateSheetName = ReadOptionalElement(root, "DuplicateSheetName") ?? "Duplicates",
-                CompareWithoutExtension = ReadOptionalBool(root, "CompareWithoutExtension", defaultValue: false),
+                CompareWithoutExtension = compareWithoutExtension,
+                DuplicateMatchMode = duplicateMatchMode,
                 BackupBeforeUpdate = ReadOptionalBool(root, "BackupBeforeUpdate", defaultValue: true),
                 PauseOnExit = ReadOptionalBool(root, "PauseOnExit", defaultValue: true),
                 LogFilePrefix = ReadOptionalElement(root, "LogFilePrefix") ?? "RemoveDuplicates_Log",
@@ -307,6 +507,101 @@ internal static class Program
                 : throw new InvalidOperationException($"Configuration value '{elementName}' must be true or false.");
         }
 
+        private static DuplicateMatchMode ReadDuplicateMatchMode(XElement root, bool compareWithoutExtension)
+        {
+            var configuredValue = ReadOptionalElement(root, "DuplicateMatchMode");
+            if (configuredValue is null)
+            {
+                return compareWithoutExtension
+                    ? DuplicateMatchMode.FileNameOnly
+                    : DuplicateMatchMode.FullFileName;
+            }
+
+            return Enum.TryParse<DuplicateMatchMode>(configuredValue, ignoreCase: true, out var matchMode)
+                ? matchMode
+                : throw new InvalidOperationException(
+                    "Configuration value 'DuplicateMatchMode' must be FullFileName, FileNameOnly, or FileNameAndExtension.");
+        }
+
+        private static OutputMode ReadOutputMode(XElement root)
+        {
+            var configuredValue = ReadOptionalElement(root, "OutputMode");
+            if (configuredValue is null)
+            {
+                return OutputMode.SameInputFile;
+            }
+
+            return Enum.TryParse<OutputMode>(configuredValue, ignoreCase: true, out var outputMode)
+                ? outputMode
+                : throw new InvalidOperationException(
+                    "Configuration value 'OutputMode' must be SameInputFile or SeparateOutputFile.");
+        }
+
+        private static string ResolveOutputFilePath(
+            XElement root,
+            string configDirectory,
+            string inputFilePath,
+            OutputMode outputMode)
+        {
+            if (outputMode == OutputMode.SameInputFile)
+            {
+                return inputFilePath;
+            }
+
+            var configuredOutputPath = ReadOptionalElement(root, "OutputFilePath");
+            var outputFilePath = string.IsNullOrWhiteSpace(configuredOutputPath)
+                ? BuildDefaultOutputFilePath(inputFilePath)
+                : configuredOutputPath;
+
+            var resolvedOutputFilePath = Path.IsPathRooted(outputFilePath)
+                ? outputFilePath
+                : Path.GetFullPath(Path.Combine(configDirectory, outputFilePath));
+
+            if (string.Equals(resolvedOutputFilePath, inputFilePath, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("OutputFilePath must be different from InputFilePath when OutputMode is SeparateOutputFile.");
+            }
+
+            return resolvedOutputFilePath;
+        }
+
+        private static string BuildDefaultOutputFilePath(string inputFilePath)
+        {
+            var inputDirectory = Path.GetDirectoryName(inputFilePath) ?? AppContext.BaseDirectory;
+            var inputNameWithoutExtension = Path.GetFileNameWithoutExtension(inputFilePath);
+            return Path.Combine(inputDirectory, $"{inputNameWithoutExtension}_Duplicates.xlsx");
+        }
+
+        private static string NormalizeExtensionNameForFilePath(string extension)
+        {
+            var extensionName = extension.Trim().TrimStart('.');
+            if (string.IsNullOrWhiteSpace(extensionName))
+            {
+                extensionName = "no_extension";
+            }
+
+            var invalidFileNameChars = Path.GetInvalidFileNameChars();
+            foreach (var invalidChar in invalidFileNameChars)
+            {
+                extensionName = extensionName.Replace(invalidChar, '_');
+            }
+
+            return extensionName.ToLowerInvariant();
+        }
+
+        private static string ReplaceIgnoreCase(string value, string oldValue, string newValue)
+        {
+            var comparison = StringComparison.OrdinalIgnoreCase;
+            var index = value.IndexOf(oldValue, comparison);
+            while (index >= 0)
+            {
+                value = string.Concat(value.AsSpan(0, index), newValue, value.AsSpan(index + oldValue.Length));
+                index = value.IndexOf(oldValue, index + newValue.Length, comparison);
+            }
+
+            return value;
+        }
+
         private static IReadOnlySet<string> ReadAllowedExtensions(XElement root)
         {
             return root.Element("AllowedExtensions")
@@ -320,36 +615,73 @@ internal static class Program
 
     private static class DuplicateKey
     {
-        public static string? Create(string rawFileName, UtilityConfig config)
+        public static FileRowInfo Create(string rawFileName, string rawExtension, UtilityConfig config, int rowNumber)
         {
             if (string.IsNullOrWhiteSpace(rawFileName))
             {
-                return null;
+                return new FileRowInfo(rowNumber, string.Empty, string.Empty, FileRowStatus.BlankFileName);
             }
 
-            var fileName = ExtractFileName(rawFileName.Trim());
-            var extension = NormalizeExtension(Path.GetExtension(fileName));
+            var fileName = ExtractFileName(rawFileName);
+            var extensionFromFileName = NormalizeExtension(Path.GetExtension(fileName));
+            var extensionFromColumn = NormalizeExtension(rawExtension);
+            var extension = string.IsNullOrWhiteSpace(extensionFromFileName)
+                ? extensionFromColumn
+                : extensionFromFileName;
 
             if (config.AllowedExtensions.Count > 0 && !config.AllowedExtensions.Contains(extension))
             {
-                return null;
+                return new FileRowInfo(rowNumber, string.Empty, extension, FileRowStatus.ExtensionNotAllowed);
             }
 
-            var key = config.CompareWithoutExtension
-                ? Path.GetFileNameWithoutExtension(fileName)
-                : fileName;
+            var key = BuildDuplicateKey(fileName, extension, config);
 
-            return string.IsNullOrWhiteSpace(key) ? null : key.Trim();
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                return new FileRowInfo(rowNumber, string.Empty, extension, FileRowStatus.BlankFileName);
+            }
+
+            return new FileRowInfo(rowNumber, key.Trim(), extension, FileRowStatus.Included);
+        }
+
+        private static string BuildDuplicateKey(string fileName, string extension, UtilityConfig config)
+        {
+            var fileNameWithoutExtension = Path.GetFileNameWithoutExtension(fileName);
+
+            if (config.AllowedExtensions.Count > 0)
+            {
+                return $"{fileNameWithoutExtension}{extension}";
+            }
+
+            return config.DuplicateMatchMode switch
+            {
+                DuplicateMatchMode.FileNameOnly => fileNameWithoutExtension,
+                DuplicateMatchMode.FileNameAndExtension => $"{fileNameWithoutExtension}{extension}",
+                _ => fileName
+            };
         }
 
         private static string ExtractFileName(string value)
         {
-            var normalizedValue = value.Replace('\\', '/');
+            var normalizedValue = value.Trim().Trim('"', '\'').Replace('\\', '/');
             var lastSeparatorIndex = normalizedValue.LastIndexOf('/');
             return lastSeparatorIndex >= 0
                 ? normalizedValue[(lastSeparatorIndex + 1)..]
                 : normalizedValue;
         }
+    }
+
+    private enum DuplicateMatchMode
+    {
+        FullFileName,
+        FileNameOnly,
+        FileNameAndExtension
+    }
+
+    private enum OutputMode
+    {
+        SameInputFile,
+        SeparateOutputFile
     }
 
     private static string NormalizeExtension(string extension)
